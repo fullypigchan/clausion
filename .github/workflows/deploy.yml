@@ -1,0 +1,121 @@
+# master에 push → 백엔드 jar 는 데모 서버(AWS EC2)로, 화면은 Vercel 로 배포
+# 서버는 메모리가 작아(2GB) 빌드하지 않고, 받은 jar 를 실행만 한다.
+# 필요한 레포 시크릿: DEPLOY_HOST(서버 주소), DEPLOY_SSH_KEY(배포 전용 개인키),
+#                     VERCEL_TOKEN, VERCEL_ORG_ID, VERCEL_PROJECT_ID
+# 비밀값(clausion.conf)은 서버에만 있고 이 워크플로는 건드리지 않는다.
+name: deploy
+
+on:
+  push:
+    branches: [master]
+    paths-ignore: ["**.md", "docs/**"]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+
+      - name: jar 빌드
+        working-directory: backend
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon bootJar -x test -q
+          cp "$(ls build/libs/*.jar | grep -v plain | head -1)" /tmp/app.jar
+          ls -lh /tmp/app.jar
+
+      - name: SSH 준비
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+        run: |
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/deploy && chmod 600 ~/.ssh/deploy
+          ssh-keyscan -H "$DEPLOY_HOST" >> ~/.ssh/known_hosts 2>/dev/null
+
+      - name: jar 전송
+        run: scp -q -i ~/.ssh/deploy /tmp/app.jar "ubuntu@$DEPLOY_HOST:clausion/app.jar.new"
+
+      - name: 서버 재시작·확인
+        run: |
+          ssh -i ~/.ssh/deploy "ubuntu@$DEPLOY_HOST" 'bash -s' <<'EOF'
+          set -e
+          cd ~/clausion
+          C="docker compose --env-file clausion.conf"
+          cp app.jar app.jar.prev                # 되돌릴 수 있게 직전 파일을 남긴다
+          cat app.jar.new > app.jar              # 컨테이너에 연결된 파일이라 같은 파일에 덮어쓴다
+          rm -f app.jar.new
+          SINCE=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          $C restart backend < /dev/null
+          # 기동 확인: Spring 이 뜰 때까지 최대 4분 대기
+          for i in $(seq 1 48); do
+            if $C logs --since "$SINCE" backend < /dev/null 2>&1 | grep -q "Started ClassPulse"; then echo "app OK"; exit 0; fi
+            sleep 5
+          done
+          $C logs --tail=80 backend < /dev/null
+          exit 1
+          EOF
+
+      - name: 바깥에서 API 응답 확인
+        run: |
+          # 로그인 API 에 빈 요청을 보내 4xx 가 오면 정상(서버가 떠 있고 프록시가 연결됨)
+          for i in $(seq 1 12); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' -d '{}' "https://${DEPLOY_HOST//./-}.sslip.io/api/auth/login" || true)
+            case "$code" in 4*) echo "api OK ($code)"; exit 0;; esac
+            sleep 5
+          done
+          echo "api not ready ($code)"; exit 1
+
+  frontend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+      VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+      VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+      DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+    steps:
+      - name: Vercel 토큰 확인
+        id: token
+        run: |
+          if [ -z "$VERCEL_TOKEN" ]; then
+            echo "::warning::VERCEL_TOKEN 시크릿이 없어 화면 배포를 건너뜁니다."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@v4
+        if: steps.token.outputs.skip != 'true'
+
+      - uses: actions/setup-node@v4
+        if: steps.token.outputs.skip != 'true'
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: 화면 빌드
+        if: steps.token.outputs.skip != 'true'
+        working-directory: frontend
+        run: |
+          npm ci
+          VITE_API_URL="https://${DEPLOY_HOST//./-}.sslip.io" npm run build
+          # 새로고침해도 화면이 열리도록 SPA 경로 설정을 함께 올린다
+          cp ../.github/deploy/vercel.json dist/vercel.json
+
+      - name: Vercel 배포
+        if: steps.token.outputs.skip != 'true'
+        working-directory: frontend
+        run: npx --yes vercel@68 deploy dist --prod --yes --token "$VERCEL_TOKEN" > /dev/null

@@ -1,0 +1,5 @@
+{
+  "rewrites": [
+    { "source": "/((?!api/|ws-chat|assets/).*)", "destination": "/index.html" }
+  ]
+}
