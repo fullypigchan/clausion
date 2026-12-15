@@ -54,22 +54,39 @@ export default function GroupChat() {
     retry: false,
   });
 
-  // Fetch chat history
+  // Fetch chat history. WS is the source of truth for live updates while the user
+  // is in the room, so focus-refetch is disabled (it would clobber WS deltas). On
+  // remount (room re-entry), we still want fresh history — the merge effect below
+  // preserves any in-flight WS messages.
   const { data: history, error: historyError } = useQuery<GroupChatMessage[]>({
     queryKey: ['group-chat-history', groupId],
     queryFn: () => groupChatApi.getMessages(groupId!),
     enabled: !!groupId,
-    refetchOnWindowFocus: true,
+    refetchOnWindowFocus: false,
+    refetchOnMount: true,
     refetchInterval: false,
     staleTime: 0,
     retry: false,
   });
 
-  // Load history into messages when entering or switching rooms
+  // Clear buffered messages when switching rooms so the next merge doesn't leak
+  // the previous group's messages into the new one.
   useEffect(() => {
-    if (history) {
-      setMessages(history);
-    }
+    setMessages([]);
+  }, [groupId]);
+
+  // Merge history with any messages already buffered from the WS subscription.
+  // Prevents losing messages that arrive between first render and initial history fetch.
+  useEffect(() => {
+    if (!history) return;
+    setMessages((prev) => {
+      const byId = new Map<number, GroupChatMessage>();
+      for (const m of history) byId.set(m.id, m);
+      for (const m of prev) if (!byId.has(m.id)) byId.set(m.id, m);
+      return Array.from(byId.values()).sort(
+        (a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime(),
+      );
+    });
   }, [history, groupId]);
 
   useEffect(() => {
@@ -104,8 +121,11 @@ export default function GroupChat() {
     const apiUrl = import.meta.env.VITE_API_URL ?? '';
     const wsUrl = apiUrl ? apiUrl.replace(/^http/, 'ws') : `${window.location.protocol === 'https:' ? 'wss' : 'ws'}://${window.location.host}`;
 
+    // Token is sent via the STOMP CONNECT frame (connectHeaders), never in the URL.
+    // The server's StompChannelInterceptor validates it at the frame level.
     const client = new Client({
-      brokerURL: `${wsUrl}/ws-chat?token=${token}`,
+      brokerURL: `${wsUrl}/ws-chat`,
+      connectHeaders: { Authorization: `Bearer ${token}` },
       reconnectDelay: 5000,
       heartbeatIncoming: 10000,
       heartbeatOutgoing: 10000,
@@ -255,9 +275,10 @@ export default function GroupChat() {
       <header className="sticky top-[41px] lg:top-0 z-30 bg-white/80 backdrop-blur-md border-b border-slate-100 px-4 sm:px-6 py-3 flex items-center gap-3 sm:gap-4">
         <button
           onClick={() => navigate('/student/study-groups')}
+          aria-label="스터디 그룹 목록으로 돌아가기"
           className="shrink-0 w-8 h-8 flex items-center justify-center rounded-lg hover:bg-slate-100 transition-colors"
         >
-          <svg className="w-5 h-5 text-slate-600" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+          <svg className="w-5 h-5 text-slate-600" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden>
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
           </svg>
         </button>
@@ -430,6 +451,7 @@ export default function GroupChat() {
           <button
             onClick={() => fileInputRef.current?.click()}
             disabled={!connected || uploading}
+            aria-label="파일 첨부"
             className="shrink-0 w-10 h-10 flex items-center justify-center rounded-xl border border-slate-200 text-slate-500 hover:bg-slate-50 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
             title="파일 첨부"
           >

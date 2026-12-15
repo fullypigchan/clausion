@@ -1,6 +1,7 @@
 import { useEffect, type ReactNode } from 'react';
 import { BrowserRouter, Routes, Route, Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { QueryClientProvider, useQueryClient } from '@tanstack/react-query';
+import { Toaster } from 'sonner';
 import { useAuthStore } from './store/authStore';
 import { queryClient } from './lib/queryClient';
 import ErrorPage, { AppErrorBoundary } from './pages/ErrorPage';
@@ -38,7 +39,6 @@ import WhatIfSimulation from './pages/operator/WhatIfSimulation';
 import AuditLog from './pages/operator/AuditLog';
 import StudentManagement from './pages/operator/StudentManagement';
 import InstructorManagement from './pages/operator/InstructorManagement';
-import AtRiskStudents from './pages/operator/AtRiskStudents';
 import InviteCodeManagement from './pages/operator/InviteCodeManagement';
 
 // Instructor Pages
@@ -75,15 +75,24 @@ function AuthSessionSync() {
   }, [syncFromStorage]);
 
   useEffect(() => {
+    // Multiple signals can ask us to reconcile at once (pageshow + focus fire together
+    // on tab return). Coalesce with a microtask-sized guard so navigate() isn't
+    // called several times in the same frame.
+    let pending = false;
     const reconcileAuth = () => {
-      syncFromStorage();
-      const { token: latestToken, user: latestUser } = useAuthStore.getState();
-      if (!latestToken || !latestUser) {
-        queryClientInstance.clear();
-        if (!isPublicPath(window.location.pathname)) {
-          navigate('/login', { replace: true });
+      if (pending) return;
+      pending = true;
+      queueMicrotask(() => {
+        pending = false;
+        syncFromStorage();
+        const { token: latestToken, user: latestUser } = useAuthStore.getState();
+        if (!latestToken || !latestUser) {
+          queryClientInstance.clear();
+          if (!isPublicPath(window.location.pathname)) {
+            navigate('/login', { replace: true });
+          }
         }
-      }
+      });
     };
 
     const handleVisibilityChange = () => {
@@ -139,6 +148,12 @@ export default function App() {
   return (
     <QueryClientProvider client={queryClient}>
       <AppErrorBoundary>
+      <Toaster
+        position="top-center"
+        richColors
+        closeButton
+        toastOptions={{ duration: 4000 }}
+      />
       <BrowserRouter>
         <AuthSessionSync />
         <Routes>
@@ -216,7 +231,6 @@ export default function App() {
             <Route path="reports" element={<OperationReports />} />
             <Route path="simulation" element={<WhatIfSimulation />} />
             <Route path="students" element={<StudentManagement />} />
-            <Route path="students/at-risk" element={<AtRiskStudents />} />
             <Route path="instructor-management" element={<InstructorManagement />} />
             <Route path="invite-codes" element={<InviteCodeManagement />} />
             <Route path="audit" element={<AuditLog />} />
