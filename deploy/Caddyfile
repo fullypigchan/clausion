@@ -1,0 +1,15 @@
+# HTTPS 인증서는 Caddy 가 자동으로 받는다. API 와 채팅 웹소켓만 백엔드로 넘긴다.
+13-238-136-253.sslip.io {
+	@api path /api/* /ws-chat /ws-chat/*
+	handle @api {
+		reverse_proxy backend:8080
+	}
+	handle {
+		respond "Clausion API" 200
+	}
+}
+
+# Bideo 데모 (같은 서버의 bideo-app 컨테이너)
+bideo.13-238-136-253.sslip.io {
+	reverse_proxy bideo-app:10010
+}

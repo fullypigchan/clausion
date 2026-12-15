@@ -1,0 +1,37 @@
+# Clausion 데모 서버(AWS EC2 1대)에서 쓰는 구성. 화면은 Vercel, 이 서버는 API 만 제공한다.
+# 비밀값(DB 비밀번호, JWT 서명 키 등)은 서버에만 있는 clausion.conf 에 두고, 실행할 때 --env-file 로 넘긴다.
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: clausion
+      POSTGRES_USER: clausion
+      POSTGRES_PASSWORD: ${DATABASE_PASSWORD}
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U clausion"]
+      interval: 10s
+      retries: 6
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+  backend:
+    image: eclipse-temurin:17-jre
+    restart: unless-stopped
+    depends_on:
+      postgres: {condition: service_healthy}
+      redis: {condition: service_started}
+    env_file: clausion.conf
+    mem_limit: 600m
+    volumes: ["./app.jar:/app/app.jar:ro"]
+    command: java -jar /app/app.jar
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    ports: ["80:80", "443:443"]
+    volumes: ["./Caddyfile:/etc/caddy/Caddyfile:ro", "caddy_data:/data", "caddy_config:/config"]
+volumes:
+  pgdata:
+  caddy_data:
+  caddy_config:
